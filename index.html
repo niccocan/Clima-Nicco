@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Meteo Firenze" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon-192.png" />
+  <title>Meteo Firenze</title>
+  <style>
+    :root {
+      --bg:#0f172a; --card:#111c31; --card2:#16233b; --text:#f8fafc; --muted:#aab7cf;
+      --ok:#22c55e; --warm:#f59e0b; --hot:#ef4444; --cold:#38bdf8; --line:rgba(255,255,255,.10);
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:linear-gradient(180deg,#0f172a,#0b1120);color:var(--text);}
+    .wrap{max-width:760px;margin:0 auto;padding:18px 14px 28px}
+    .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px}
+    h1{font-size:28px;margin:0 0 4px}.sub{color:var(--muted);font-size:14px}
+    .btn{border:0;border-radius:14px;padding:11px 14px;font-weight:800;background:#e2e8f0;color:#0f172a;box-shadow:0 8px 22px rgba(0,0,0,.25)}
+    .grid{display:grid;grid-template-columns:1fr;gap:12px}.card{background:rgba(17,28,49,.92);border:1px solid var(--line);border-radius:22px;padding:16px;box-shadow:0 14px 34px rgba(0,0,0,.22)}
+    .main{background:linear-gradient(135deg,#172554,#0f172a)}.row{display:flex;justify-content:space-between;gap:10px;align-items:center}.label{color:var(--muted);font-size:13px}.big{font-size:38px;font-weight:900;letter-spacing:-1px}.value{font-size:22px;font-weight:850}.small{font-size:13px;color:var(--muted);line-height:1.35}
+    .pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:rgba(255,255,255,.06);padding:7px 10px;border-radius:999px;font-size:13px;font-weight:800;white-space:nowrap}.section-title{font-size:16px;font-weight:900;margin:0 0 12px}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px}.metric{background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:16px;padding:12px}.delta{font-weight:900}.pos{color:#fbbf24}.neg{color:#7dd3fc}.neutral{color:#cbd5e1}.error{background:#7f1d1d;color:white;padding:12px;border-radius:16px;margin-top:10px}.foot{margin-top:14px;color:var(--muted);font-size:12px;line-height:1.45}.loader{padding:16px;color:var(--muted)}
+    .bar{height:8px;border-radius:99px;background:rgba(255,255,255,.10);overflow:hidden;margin-top:8px}.bar>span{display:block;height:100%;background:#e2e8f0;border-radius:99px}.mono{font-variant-numeric:tabular-nums}
+    @media(min-width:680px){.grid.two{grid-template-columns:1fr 1fr}.big{font-size:46px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div><h1>🌤 Meteo Firenze</h1><div class="sub" id="dateLine">Dashboard personale</div></div>
+      <button class="btn" onclick="loadAll()">Aggiorna</button>
+    </div>
+    <div id="app" class="loader">Caricamento dati meteo…</div>
+    <div class="foot">Dati da Open-Meteo. Coordinate Firenze: 43.7696, 11.2558. La media climatica usa la finestra mobile dei 30 giorni completi precedenti la data corrente: confronto 1991–2020 e confronto ultimi 10 anni completi. La pioggia 30 giorni usa giorni completi fino a ieri. Giorno piovoso = almeno 1 mm di precipitazione.</div>
+  </div>
+<script>
+const LAT=43.7696, LON=11.2558, TZ='Europe/Rome';
+const CLIMATE_START=1991, CLIMATE_END=2020;
+const $ = id => document.getElementById(id);
+const fmt = n => (Number.isFinite(n) ? (Math.round(n*10)/10).toFixed(1) : '—');
+const fmt0 = n => (Number.isFinite(n) ? String(Math.round(n)) : '—');
+const sign = n => !Number.isFinite(n) ? '—' : (n>0?`+${fmt(n)}`:fmt(n));
+const cls = n => !Number.isFinite(n) ? 'neutral' : n>0?'pos':n<0?'neg':'neutral';
+function pad(n){return String(n).padStart(2,'0')}
+function iso(d){return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`}
+function localDate(){ const now=new Date(); return new Date(now.toLocaleString('en-US',{timeZone:TZ})); }
+function addYears(d,y){ const x=new Date(d); x.setFullYear(x.getFullYear()+y); return x; }
+function addDays(d,days){ const x=new Date(d); x.setDate(x.getDate()+days); return x; }
+function dateInYearLike(referenceDate, year){ const d=new Date(referenceDate); d.setFullYear(year); return d; }
+function ddmm(d){return `${pad(d.getDate())}/${pad(d.getMonth()+1)}`}
+function avg(arr){ const v=arr.filter(Number.isFinite); return v.length ? v.reduce((a,b)=>a+b,0)/v.length : NaN; }
+function sum(arr){ const v=arr.filter(Number.isFinite); return v.length ? v.reduce((a,b)=>a+b,0) : NaN; }
+function rainDays(arr, threshold=1){ return arr.filter(v=>Number.isFinite(v) && v>=threshold).length; }
+function level(diff){ if(!Number.isFinite(diff)) return '—'; if(diff>3) return '🔥 Molto sopra media'; if(diff>1) return '🌡 Sopra media'; if(diff>=-1) return '✅ In media'; if(diff>=-3) return '❄️ Sotto media'; return '🧊 Molto sotto media'; }
+async function getJSON(url){ const r=await fetch(url); if(!r.ok) throw new Error('Errore API '+r.status); return await r.json(); }
+function dateKey(d){return iso(d)}
+function seriesMap(times, values){ const m=new Map(); for(let i=0;i<times.length;i++) m.set(times[i], values[i]); return m; }
+function valuesBetween(map, start, end){
+  const vals=[]; let d=new Date(start);
+  while(d<=end){ const v=map.get(dateKey(d)); if(Number.isFinite(v)) vals.push(v); d=addDays(d,1); }
+  return vals;
+}
+function climateWindowStats(data, startWindow, endWindow, yearStart=CLIMATE_START, yearEnd=CLIMATE_END){
+  const maxMap=seriesMap(data.daily.time, data.daily.temperature_2m_max);
+  const minMap=seriesMap(data.daily.time, data.daily.temperature_2m_min);
+  const rainMap=seriesMap(data.daily.time, data.daily.precipitation_sum);
+  const years=[];
+  const allMax=[], allMin=[];
+  for(let y=yearStart; y<=yearEnd; y++){
+    const s=dateInYearLike(startWindow,y), e=dateInYearLike(endWindow,y);
+    const maxVals=valuesBetween(maxMap,s,e);
+    const minVals=valuesBetween(minMap,s,e);
+    const rainVals=valuesBetween(rainMap,s,e);
+    if(maxVals.length>=25 && minVals.length>=25){
+      const maxMean=avg(maxVals), minMean=avg(minVals), rainTot=sum(rainVals), rainDayCount=rainDays(rainVals);
+      years.push({year:y, maxMean, minMean, tempMean:(maxMean+minMean)/2, rainTot, rainDayCount});
+      allMax.push(...maxVals); allMin.push(...minVals);
+    }
+  }
+  return {
+    years,
+    maxMean: avg(years.map(y=>y.maxMean)),
+    minMean: avg(years.map(y=>y.minMean)),
+    tempMean: avg(years.map(y=>y.tempMean)),
+    rainMean: avg(years.map(y=>y.rainTot)),
+    rainDaysMean: avg(years.map(y=>y.rainDayCount)),
+    count: years.length
+  };
+}
+function percentile(value, sample){
+  const vals=sample.filter(Number.isFinite).sort((a,b)=>a-b);
+  if(!Number.isFinite(value) || !vals.length) return NaN;
+  const belowEq=vals.filter(v=>v<=value).length;
+  return belowEq/vals.length*100;
+}
+function rankHigh(value, sample){
+  const vals=sample.filter(Number.isFinite).sort((a,b)=>b-a);
+  if(!Number.isFinite(value) || !vals.length) return NaN;
+  return vals.filter(v=>v>value).length+1;
+}
+function pctLabel(p){ if(!Number.isFinite(p)) return '—'; if(p>=90) return `🔴 Più caldo del ${fmt0(p)}% degli anni`; if(p>=75) return `🟠 Più caldo del ${fmt0(p)}% degli anni`; if(p>=25) return `🟢 Nella norma (${fmt0(p)}° percentile)`; return `🔵 Più fresco del ${fmt0(100-p)}% degli anni`; }
+function rainPctLabel(p){ if(!Number.isFinite(p)) return '—'; if(p>=90) return `🌊 Più piovoso del ${fmt0(p)}% degli anni`; if(p>=75) return `🌧 Sopra la norma (${fmt0(p)}° percentile)`; if(p>=25) return `✅ Nella norma (${fmt0(p)}° percentile)`; return `🏜 Più secco del ${fmt0(100-p)}% degli anni`; }
+async function loadAll(){
+  $('app').innerHTML='Caricamento dati meteo…';
+  try{
+    const today=localDate();
+    const yday=addYears(today,-1);
+    const yesterday=addDays(today,-1);
+    const start30=addDays(yesterday,-29);
+    const start30y=addYears(start30,-1), end30y=addYears(yesterday,-1);
+    const LAST10_END=today.getFullYear()-1, LAST10_START=today.getFullYear()-10;
+    $('dateLine').textContent = `${today.toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}`;
+
+    const todayUrl=`https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=${TZ}&forecast_days=1`;
+    const lastUrl=`https://archive-api.open-meteo.com/v1/archive?latitude=${LAT}&longitude=${LON}&start_date=${iso(yday)}&end_date=${iso(yday)}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=${TZ}`;
+    const last30Url=`https://archive-api.open-meteo.com/v1/archive?latitude=${LAT}&longitude=${LON}&start_date=${iso(start30)}&end_date=${iso(yesterday)}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=${TZ}`;
+    const last30YearUrl=`https://archive-api.open-meteo.com/v1/archive?latitude=${LAT}&longitude=${LON}&start_date=${iso(start30y)}&end_date=${iso(end30y)}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=${TZ}`;
+    const climUrl=`https://archive-api.open-meteo.com/v1/archive?latitude=${LAT}&longitude=${LON}&start_date=${CLIMATE_START}-01-01&end_date=${CLIMATE_END}-12-31&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=${TZ}`;
+    const last10ClimUrl=`https://archive-api.open-meteo.com/v1/archive?latitude=${LAT}&longitude=${LON}&start_date=${LAST10_START}-01-01&end_date=${LAST10_END}-12-31&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=${TZ}`;
+
+    const [t,l,last30,last30y,clim,last10Clim]=await Promise.all([todayUrl,lastUrl,last30Url,last30YearUrl,climUrl,last10ClimUrl].map(getJSON));
+
+    const oggiMax=t.daily.temperature_2m_max[0], oggiMin=t.daily.temperature_2m_min[0], oggiRain=t.daily.precipitation_sum[0];
+    const lyMax=l.daily.temperature_2m_max[0], lyMin=l.daily.temperature_2m_min[0], lyRain=l.daily.precipitation_sum[0];
+    const dLyMax=oggiMax-lyMax, dLyMin=oggiMin-lyMin, dLyRain=oggiRain-lyRain;
+
+    const last30MaxMean=avg(last30.daily.temperature_2m_max), last30MinMean=avg(last30.daily.temperature_2m_min);
+    const last30TempMean=(last30MaxMean+last30MinMean)/2;
+    const rain30=sum(last30.daily.precipitation_sum);
+    const rainDays30=rainDays(last30.daily.precipitation_sum);
+    const last30yMaxMean=avg(last30y.daily.temperature_2m_max), last30yMinMean=avg(last30y.daily.temperature_2m_min);
+    const last30yTempMean=(last30yMaxMean+last30yMinMean)/2;
+    const rain30Last=sum(last30y.daily.precipitation_sum);
+    const rainDays30Last=rainDays(last30y.daily.precipitation_sum);
+
+    const clim30=climateWindowStats(clim,start30,yesterday,CLIMATE_START,CLIMATE_END);
+    const clim10=climateWindowStats(last10Clim,start30,yesterday,LAST10_START,LAST10_END);
+    const dCMax=oggiMax-clim30.maxMean, dCMin=oggiMin-clim30.minMean;
+    const dC10Max=oggiMax-clim10.maxMean, dC10Min=oggiMin-clim10.minMean;
+    const d30Temp=last30TempMean-clim30.tempMean;
+    const d30Temp10=last30TempMean-clim10.tempMean;
+    const dRain30=rain30-rain30Last;
+    const dRainDays30=rainDays30-rainDays30Last;
+    const dRain30Climate=rain30-clim30.rainMean;
+    const dRainDays30Climate=rainDays30-clim30.rainDaysMean;
+    const pTemp=percentile(last30TempMean,clim30.years.map(y=>y.tempMean));
+    const pRain=percentile(rain30,clim30.years.map(y=>y.rainTot));
+    const rTemp=rankHigh(last30TempMean,clim30.years.map(y=>y.tempMean));
+    const rRainDry=rankHigh(-rain30,clim30.years.map(y=>-y.rainTot));
+    const d30VsLastYear=last30TempMean-last30yTempMean;
+
+    $('app').innerHTML = `
+      <div class="grid">
+        <div class="card main">
+          <div class="row"><div><div class="label">Oggi a Firenze</div><div class="big mono">${fmt(oggiMax)}° / ${fmt(oggiMin)}°</div></div><div class="pill">🌧 ${fmt(oggiRain)} mm</div></div>
+          <div class="small">Massima / minima previste e pioggia giornaliera</div>
+        </div>
+
+        <div class="grid two">
+          <div class="card"><div class="section-title">📅 Stesso giorno anno scorso</div><div class="metrics"><div class="metric"><div class="label">Max</div><div class="value mono">${fmt(lyMax)}°</div><div class="delta ${cls(dLyMax)}">oggi ${sign(dLyMax)}°</div></div><div class="metric"><div class="label">Min</div><div class="value mono">${fmt(lyMin)}°</div><div class="delta ${cls(dLyMin)}">oggi ${sign(dLyMin)}°</div></div></div><p class="small">Pioggia: ${fmt(lyRain)} mm · oggi ${sign(dLyRain)} mm</p></div>
+
+          <div class="card"><div class="section-title">🌍 Clima 30 giorni precedenti</div><div class="small">Finestra ${ddmm(start30)}–${ddmm(yesterday)}</div><div class="metrics"><div class="metric"><div class="label">Media 1991–2020 Max</div><div class="value mono">${fmt(clim30.maxMean)}°</div><div class="delta ${cls(dCMax)}">oggi ${sign(dCMax)}°</div><div class="small">${level(dCMax)}</div></div><div class="metric"><div class="label">Media 1991–2020 Min</div><div class="value mono">${fmt(clim30.minMean)}°</div><div class="delta ${cls(dCMin)}">oggi ${sign(dCMin)}°</div><div class="small">${level(dCMin)}</div></div><div class="metric"><div class="label">Media ultimi 10 anni Max</div><div class="value mono">${fmt(clim10.maxMean)}°</div><div class="delta ${cls(dC10Max)}">oggi ${sign(dC10Max)}°</div><div class="small">${LAST10_START}–${LAST10_END} · ${clim10.count} anni</div></div><div class="metric"><div class="label">Media ultimi 10 anni Min</div><div class="value mono">${fmt(clim10.minMean)}°</div><div class="delta ${cls(dC10Min)}">oggi ${sign(dC10Min)}°</div><div class="small">${LAST10_START}–${LAST10_END} · ${clim10.count} anni</div></div></div></div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">📈 Temperatura ultimi 30 giorni</div>
+          <div class="metrics">
+            <div class="metric"><div class="label">Quest’anno</div><div class="value mono">${fmt(last30TempMean)}°</div><div class="small">media tra max/min giornaliere</div></div>
+            <div class="metric"><div class="label">Anno scorso</div><div class="value mono">${fmt(last30yTempMean)}°</div><div class="delta ${cls(d30VsLastYear)}">${sign(d30VsLastYear)}°</div></div>
+            <div class="metric"><div class="label">Media 1991–2020</div><div class="value mono">${fmt(clim30.tempMean)}°</div><div class="delta ${cls(d30Temp)}">${sign(d30Temp)}°</div></div>
+            <div class="metric"><div class="label">Media ultimi 10 anni</div><div class="value mono">${fmt(clim10.tempMean)}°</div><div class="delta ${cls(d30Temp10)}">${sign(d30Temp10)}°</div><div class="small">${LAST10_START}–${LAST10_END}</div></div>
+            <div class="metric"><div class="label">Percentile</div><div class="value mono">${fmt0(pTemp)}%</div><div class="small">${pctLabel(pTemp)}<br>🏆 ${rTemp}° più caldo su ${clim30.count} anni</div><div class="bar"><span style="width:${Math.max(0,Math.min(100,pTemp||0))}%"></span></div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">🌧 Pioggia ultimi 30 giorni</div>
+          <div class="metrics">
+            <div class="metric"><div class="label">Quest’anno</div><div class="value mono">${fmt(rain30)} mm</div><div class="small">☔ Giorni piovosi: ${rainDays30}<br>dal ${ddmm(start30)} al ${ddmm(yesterday)}</div></div>
+            <div class="metric"><div class="label">Anno scorso</div><div class="value mono">${fmt(rain30Last)} mm</div><div class="delta ${cls(dRain30)}">${sign(dRain30)} mm</div><div class="small">☔ ${rainDays30Last} giorni · diff ${dRainDays30>0?'+':''}${dRainDays30} giorni</div></div>
+            <div class="metric"><div class="label">Media 1991–2020</div><div class="value mono">${fmt(clim30.rainMean)} mm</div><div class="delta ${cls(dRain30Climate)}">${sign(dRain30Climate)} mm</div><div class="small">☔ media ${fmt(clim30.rainDaysMean)} giorni · diff ${sign(dRainDays30Climate)} giorni</div></div>
+            <div class="metric"><div class="label">Percentile pioggia</div><div class="value mono">${fmt0(pRain)}%</div><div class="small">${rainPctLabel(pRain)}<br>🏜 ${rRainDry}° più secco su ${clim30.count} anni</div><div class="bar"><span style="width:${Math.max(0,Math.min(100,pRain||0))}%"></span></div></div>
+          </div>
+        </div>
+      </div>`;
+  }catch(e){ $('app').innerHTML=`<div class="error">Errore nel caricamento: ${e.message}. Controlla la connessione e riprova.</div>`; }
+}
+loadAll();
+</script>
+
+<script>
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+}
+</script>
+</body>
+</html>
